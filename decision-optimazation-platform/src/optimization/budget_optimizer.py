@@ -1,4 +1,3 @@
-from llvmlite.ir import Value
 import numpy as np
 import pandas as pd
 
@@ -8,25 +7,6 @@ def estimate_response_curves(
     historical_data: pd.DataFrame,
     saturation_multiplier: float = 2.5,
     ) -> dict:
-
-    if saturation_multiplier <= 1:
-        raise ValueError('saturation_multiplier must be grater than 1.')
-
-    required = {'channel', 'spend', 'revenue'}
-
-    if not required.issubset(historical_data.columns):
-        raise ValueError(f'Data must contain: {required}')
-
-    if historical_data.empty:
-        raise ValueError('historical_data cannot be empty')
-
-
-    if (
-        not np.isfinite(historical_data[['spend', 'revenue']]).all().all()
-        or (historical_data['spend'] <= 0).any()
-        or (historical_data['revenue'] <= 0).any()
-    ):
-        raise ValueError('Spend and revenue must be finite and positive.')
 
     curves = {}
 
@@ -48,21 +28,15 @@ def optimize_budget(
     historical_data: pd.DataFrame,
     total_budget: float = 500_000,
     max_channel_share: float = 0.50,
-    ) -> dict:
+    response_curves: dict | None = None,
+) -> dict:
 
-    if not np.isfinite(total_budget) or total_budget <= 0:
-        raise ValueError('total_budget must be finite and positive')
-
-    if not 0 < max_channel_share <= 1:
-        raise ValueError('max_channel_share must be in (0, 1].')
-
-    curves = estimate_response_curves(historical_data)
+    curves = (
+        response_curves
+        if response_curves is not None
+        else estimate_response_curves(historical_data)
+)
     channels = list(curves)
-
-    if len(channels) * max_channel_share < 1:
-        raise ValueError(
-            'Infeasible constraints: channel spending limits. Cannot accommodate the entire budget.'
-        )
 
     a = np.array([curves[c]['a'] for c in channels])
     b = np.array([curves[c]['b'] for c in channels])
@@ -115,4 +89,81 @@ def optimize_budget(
         'expected_roas': total_revenue / total_budget,
         'success': result.success
     }
+
+def compare_strategies(
+    historical_data: pd.DataFrame,
+    total_budget: float,
+    optimized_result: dict,
+) -> pd.DataFrame:
+    """
+    Compare equal, historical, and optimized budget allocations.
+    """
+
+    curves = estimate_response_curves(historical_data)
+    channels = list(curves)
+
+    # Strategy 1: Equal allocation
+    equal_allocation = np.full(
+        len(channels),
+        total_budget / len(channels)
+    )
+
+    # Strategy 2: Historical spending proportions
+    historical_spend = (
+        historical_data.groupby("channel")["spend"]
+        .mean()
+        .reindex(channels)
+        .to_numpy()
+    )
+
+    historical_allocation = (
+        historical_spend / historical_spend.sum()
+    ) * total_budget
+
+    # Strategy 3: Optimized allocation
+    optimized_allocation = (
+        optimized_result["allocation"]
+        .set_index("channel")
+        .reindex(channels)["allocated_budget"]
+        .to_numpy()
+    )
+
+    strategies = {
+        "Equal": equal_allocation,
+        "Historical": historical_allocation,
+        "Optimized": optimized_allocation,
+    }
+
+    results = []
+
+    for strategy, allocation in strategies.items():
+
+        revenue = sum(
+            predict_revenue(
+                spend,
+                curves[channel]["a"],
+                curves[channel]["b"]
+            )
+            for channel, spend in zip(channels, allocation)
+        )
+
+        results.append({
+            "strategy": strategy,
+            "total_budget": allocation.sum(),
+            "expected_revenue": revenue,
+            "expected_roas": revenue / total_budget,
+        })
+
+    comparison = pd.DataFrame(results)
+
+    baseline = comparison.loc[
+        comparison["strategy"] == "Equal",
+        "expected_revenue"
+    ].iloc[0]
+
+    comparison["revenue_improvement_pct"] = (
+        (comparison["expected_revenue"] / baseline) - 1
+    ) * 100
+
+    return comparison
 

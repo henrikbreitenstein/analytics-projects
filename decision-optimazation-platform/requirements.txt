@@ -1,0 +1,10 @@
+numpy
+pandas
+scipy
+matplotlib
+plotly
+streamlit
+pyarrow==18.1.0
+pytest
+pulp
+
